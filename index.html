@@ -255,6 +255,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
     <div class="actions">
       <button class="btn" id="btnLibrary" type="button" title="Every process in the libraries, with its benchmarks, typical systems and where the numbers come from">Process library</button>
       <button class="btn" id="btnTemplate" type="button">Input template</button>
+      <button class="btn" id="btnClientOut" type="button" hidden title="The uploaded client file, with its Output: columns filled in">Client file with outputs</button>
       <button class="btn primary" id="btnDownload" type="button">Download Excel pack</button>
     </div>
   </div>
@@ -2837,6 +2838,43 @@ footer p { margin: 4px 0; max-width: 90ch; }
     if (/\b(daily|per day|day)\b/.test(t)) return "Day";
     return "";
   }
+  // ---------- output columns: "Output: Verdict" asks the tool to fill that column in the client's own file ----------
+  const OUTPUT_RE = /^\s*output\s*[:\-\u2013\u2014]\s*(.+)$/i;
+  const OUTPUT_FIELDS = [
+    ["verdict", "Verdict", ["verdict", "go no go", "recommendation"]],
+    ["score", "Score", ["score", "automation score"]],
+    ["in_plan", "In plan", ["in plan"]],
+    ["why", "Why", ["why", "reason", "rationale", "why this verdict"]],
+    ["library", "Library match", ["library match", "library process", "matched process", "match"]],
+    ["match", "Wording match", ["wording match", "match quality", "match confidence"]],
+    ["tech", "Technology", ["technology", "main technology", "tech", "automation type", "lever"]],
+    ["techs", "All technologies", ["all technologies", "technologies", "technology mix"]],
+    ["automate", "What to automate", ["what to automate", "use cases", "use case", "automation opportunity", "opportunity"]],
+    ["eff", "Efficiency %", ["efficiency", "efficiency %", "efficiency percent", "automation potential", "automation %", "automation potential %", "eff", "eff %"]],
+    ["eff_range", "Efficiency range", ["efficiency range"]],
+    ["fte_saved", "FTE saved", ["fte saved", "fte savings", "fte saving", "fte benefit", "capacity released", "fte saved likely"]],
+    ["fte_low", "FTE saved conservative", ["fte saved conservative", "fte saved low"]],
+    ["fte_high", "FTE saved stretch", ["fte saved stretch", "fte saved high"]],
+    ["savings", "Yearly savings", ["yearly savings", "annual savings", "savings", "benefit", "annual benefit", "yearly benefit"]],
+    ["complexity", "Complexity", ["complexity"]],
+    ["golive", "Go-live", ["go live", "golive", "go live date"]],
+    ["minutes", "Minutes per item", ["minutes per item", "aht", "handling time"]],
+    ["data_check", "Data check", ["data check"]],
+  ];
+  const normOut = (s) => clean(s).toLowerCase().replace(/[^a-z0-9%]+/g, " ").trim();
+  function outputKey(name) {
+    const n = normOut(name);
+    const f = OUTPUT_FIELDS.find(([, , al]) => al.some((a) => normOut(a) === n));
+    return f ? f[0] : null;
+  }
+  /* The "Output: ..." columns on a sheet's header row: [{ index, label, name, key }] (key null when the name isn't known). */
+  function outputColumns(grid, headerRow) {
+    return rowCells(grid, headerRow).map((label, index) => {
+      const m = label.match(OUTPUT_RE);
+      return m ? { index, label, name: m[1].trim(), key: outputKey(m[1]) } : null;
+    }).filter(Boolean);
+  }
+
   function guessColumns(grid, headerRow) {
     const headers = rowCells(grid, headerRow);
     const above = headerRow > 0 ? rowCells(grid, headerRow - 1) : [];
@@ -2844,9 +2882,10 @@ footer p { margin: 4px 0; max-width: 90ch; }
     const cols = [];
     for (let c = 0; c < n; c++) {
       const label = headers[c] || "";
-      cols.push({ index: c, label: label || (above[c] ? above[c] : "Column " + colName(c)), hit: headerScore(label) || {}, stats: columnStats(grid, headerRow, c) });
+      // output columns are for the tool to fill, never read as input
+      cols.push({ index: c, label: label || (above[c] ? above[c] : "Column " + colName(c)), hit: OUTPUT_RE.test(label) ? {} : headerScore(label) || {}, stats: columnStats(grid, headerRow, c), out: OUTPUT_RE.test(label) });
     }
-    const used = new Set();
+    const used = new Set(cols.filter((x) => x.out).map((x) => x.index));
     const take = (pred, rank) => {
       const cands = cols.filter((x) => !used.has(x.index) && pred(x)).sort(rank || ((a, b) => a.index - b.index));
       if (!cands.length) return null;
@@ -2861,7 +2900,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
     // "B - Total", "D - Offshore": no FTE word in the header, but the sheet's title says the numbers are FTE
     const title = grid.slice(0, headerRow).map((r) => (r || []).map(clean).join(" ")).join(" ");
     if (!fteCols.some((x) => x.stats.nums > 0) && /\b(fte|ftes|headcount|head count|staffing)\b/i.test(title))
-      fteCols = cols.filter((x) => numCol(x) && !x.hit.volume && !x.hit.share && /total|onshore|offshore|nearshore/i.test(x.label));
+      fteCols = cols.filter((x) => !x.out && numCol(x) && !x.hit.volume && !x.hit.share && /total|onshore|offshore|nearshore/i.test(x.label));
     const SPLIT = /onshore|offshore|nearshore|on-shore|off-shore|site|location|shift|region|country|team [a-z0-9]/i;
     const pickFte = (list) => {
       const total = list.filter((x) => /total/i.test(x.label));
@@ -3253,7 +3292,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
   }
 
   const API = { clean, parseNumber, headerScore, findHeader, guessColumns, periodFromHeader, extract, groupRows, analyseGrid, sheetScore, parseCsv, sheetGrid, colName, normPeriod,
-    joinKey, similarity, mergeSheets, guessRole, summaryRoles };
+    joinKey, similarity, mergeSheets, guessRole, summaryRoles, outputColumns, outputKey, OUTPUT_FIELDS };
   if (typeof module === "object" && module.exports) module.exports = API; else root.AAClient = API;
 })(typeof self !== "undefined" ? self : this);
 
@@ -4586,6 +4625,40 @@ footer p { margin: 4px 0; max-width: 90ch; }
   }
   function money0(x) { return money(x); }
 
+  // ---------- values for the "Output: ..." columns in the client's own file ----------
+  // For each list row that came from an imported file: its source rows (src) and the values asked for by key.
+  // Numbers stay numbers (eff as a fraction); fmt says how to show them.
+  function outputRows() {
+    if (!result) return [];
+    const s = result.settings, byRow = new Map();
+    for (const o of result.opportunities) byRow.set(o.row.source_row - 1, o);
+    return state.rows.map((r, i) => {
+      if (!r.src || !r.src.length) return null;
+      const o = byRow.get(i);
+      if (!o) return { src: r.src, values: { verdict: { v: "Not assessed: no FTE" } } };
+      const plan = o.use_cases.filter((u) => u.in_plan);
+      const first = plan.length ? Math.min.apply(null, plan.map((u) => u.golive_week)) : 0;
+      const v = {
+        verdict: { v: o.verdict }, score: { v: o.score, fmt: "0" }, in_plan: { v: o.in_plan ? "Yes" : "No" },
+        why: { v: whyVerdict(o, s) },
+        library: { v: o.activity.in_library === false ? "Not in library" : o.activity.name },
+        match: { v: o.match.confidence === "Not in library" ? "Not in library (expert review)" : matchLabel(o.match.confidence) },
+        tech: { v: TL[o.primary_tech] || o.primary_tech },
+        techs: { v: o.levers.map((lv) => (TL[lv.type] || lv.type) + " " + pct(lv.share)).join(", ") },
+        automate: { v: o.use_cases.map((u) => u.description).join("; ") },
+        eff: { v: o.in_plan ? o.eff[1] : 0, fmt: "0%" }, eff_range: { v: pct(o.eff[0]) + " to " + pct(o.eff[2]) },
+        fte_saved: { v: Math.round(o.fte_saved.likely * 100) / 100, fmt: "0.00", add: true },
+        fte_low: { v: Math.round(o.fte_saved.low * 100) / 100, fmt: "0.00", add: true },
+        fte_high: { v: Math.round(o.fte_saved.high * 100) / 100, fmt: "0.00", add: true },
+        savings: { v: Math.round(o.fte_saved.likely * s.fte_cost), fmt: '"$"#,##0', add: true },
+        complexity: { v: o.activity.complexity || "" },
+        golive: first ? { v: dateOfWeek(s.start, first, 4), fmt: "dd mmm yyyy" } : { v: "Not in the plan" },
+        minutes: { v: Math.round(o.implied_min * 10) / 10, fmt: "0.0" }, data_check: { v: o.data_check },
+      };
+      return { src: r.src, values: v };
+    }).filter(Boolean);
+  }
+
   // ---------- downloads ----------
   function dlMessage(kind, text) {
     const el = $("dlMsg");
@@ -4814,6 +4887,9 @@ footer p { margin: 4px 0; max-width: 90ch; }
       },
       message: inputMessage,
       goToResults,
+      outputRows,
+      offerFile,
+      busyShow, busyHide,
       showRows() { setRowsMin(false, true); },
     };
     if (!window.ExcelJS) {
@@ -5125,7 +5201,9 @@ footer p { margin: 4px 0; max-width: 90ch; }
   const PERIODS = ["Day", "Week", "Month", "Quarter", "Year"];
   const ROLES = [["steps", "Steps (the process list)"], ["numbers", "FTE and volumes (joined onto the steps)"], ["skip", "Skip"]];
   const MAX_PREVIEW = 400;
-  let book = null;     // { files: [name], sheets: [{ file, name, label, grid, opts, guess, result, role, touched }] }
+  let book = null;
+  const raw = {};      // file name -> { buf } (.xlsx) or { text } (.csv), to write the Output columns back into
+  let outBook = null;  // the book the list came from, kept after Assess for "Client file with outputs"     // { files: [name], sheets: [{ file, name, label, grid, opts, guess, result, role, touched }] }
   let active = 0;      // the sheet whose columns are shown
   let groupMode = "combine";
   let merged = null;   // { rows, stats }
@@ -5156,11 +5234,13 @@ footer p { margin: 4px 0; max-width: 90ch; }
     const name = file.name;
     if (/\.xls$/i.test(name)) throw new Error(name + " is an old .xls file, which can't be read in the browser. Open it in Excel, save it as .xlsx or .csv, and try again.");
     let sheets;
-    if (/\.(csv|tsv|txt)$/i.test(name)) sheets = [{ name: name.replace(/\.[^.]+$/, ""), grid: A.parseCsv(await file.text()) }];
+    if (/\.(csv|tsv|txt)$/i.test(name)) { const text = await file.text(); raw[name] = { text }; sheets = [{ name: name.replace(/\.[^.]+$/, ""), grid: A.parseCsv(text) }]; }
     else {
       if (!window.ExcelJS) throw new Error("the Excel reader did not load. Save the sheets as .csv and try again.");
       const wb = new window.ExcelJS.Workbook();
-      await wb.xlsx.load(await file.arrayBuffer());
+      const buf = await file.arrayBuffer();
+      raw[name] = { buf };
+      await wb.xlsx.load(buf);
       sheets = wb.worksheets.filter((ws) => ws.state !== "hidden" && ws.state !== "veryHidden").map((ws) => ({ name: ws.name, grid: A.sheetGrid(ws) }));
     }
     return sheets.filter((s) => s.grid.some((r) => r.some((v) => v !== null && String(v).trim() !== ""))).map((s) => Object.assign(s, { file: name }));
@@ -5223,12 +5303,22 @@ footer p { margin: 4px 0; max-width: 90ch; }
       h("strong", { text: "Upload successful." }), " " + (problems.length ? problems.join(" ") + " " : "") + "Files read:",
       h("ul", null, perFile),
       modelNotes.length ? h("ul", null, modelNotes) : "",
+      outNote(),
       steps + " steps found. Click Assess these files to see the results, or first check each sheet's role and columns below.",
       h("div", { class: "toolbar" }, assessButton())]);
     $("btnClientAssess").disabled = false; $("btnClientAdd").disabled = false;
     if (window.AABusy) window.AABusy.hide();
     msg("info", "Read " + list.map((f) => f.name).join(", ") + ". Click Assess these files in the Client format box to see the results.");
     $("clientBox").scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+  function outCols(s) { return A.outputColumns(s.grid, s.opts ? s.opts.header : 0); }
+  function outNote() {
+    const items = book.sheets.filter((s) => s.role !== "skip" && outCols(s).length).map((s) => {
+      const cols = outCols(s), bad = cols.filter((c) => !c.key);
+      return h("li", null, h("strong", { text: s.name + ": " + cols.length + " output column" + (cols.length === 1 ? "" : "s") + " to fill. " }),
+        bad.length ? "Not known, so left blank: " + bad.map((c) => c.label).join(", ") + ". Known names: " + A.OUTPUT_FIELDS.map((f) => f[1]).join(", ") + "." : "");
+    });
+    return items.length ? h("div", null, h("ul", null, items), "After Assess these files, click Client file with outputs (top of the page) to get this file back with those columns filled.") : "";
   }
   function analyse(s, header) {
     const extra = { towerDefault: s.name };
@@ -5363,8 +5453,18 @@ footer p { margin: 4px 0; max-width: 90ch; }
     if (!merged) return [];
     return merged.rows.filter((_, k) => include.has(k)).map((r) => ({
       tower: r.tower, process: r.process, fte: r.fte === null ? "" : Math.round(r.fte * 100) / 100, volume: r.volume === null ? "" : Math.round(r.volume * 100) / 100,
-      period: r.period || "Month", systems: r.systems || "", notes: r.notes || "", library_id: "", eff_override: "",
+      period: r.period || "Month", systems: r.systems || "", notes: r.notes || "", library_id: "", eff_override: "", src: sourceRefs(r),
     }));
+  }
+  // "Sheet row 12 (already had numbers)" -> { file, sheet, row }, only for sheets that have Output columns
+  function sourceRefs(r) {
+    const out = [];
+    for (const t of r.sources || []) {
+      const sh = book.sheets.find((s) => t.indexOf(s.label + " row ") === 0);
+      const m = sh ? t.slice(sh.label.length + 5).match(/^\d+/) : null;
+      if (m && outCols(sh).length) out.push({ file: sh.file, sheet: sh.name, row: Number(m[0]) });
+    }
+    return out;
   }
   function howChip(r) {
     const how = r.how || "";
@@ -5425,12 +5525,80 @@ footer p { margin: 4px 0; max-width: 90ch; }
     if (!rows.length || !window.AAApp) return;
     status("info", [h("span", { class: "spin", "aria-hidden": "true" }), "It is working, please wait for the results..."]);
     if (replace) window.AAApp.replaceRows(rows); else window.AAApp.addRows(rows);
+    if (rows.some((r) => r.src.length)) outBook = book;
+    else if (replace) outBook = null;
+    $("btnClientOut").hidden = !outBook;
     const fte = rows.reduce((t, r) => t + (Number(r.fte) || 0), 0);
     const noFte = rows.filter((r) => r.fte === "").length;
     $("clientBox").hidden = true;
     msg("ok", (replace ? "Replaced the list with " : "Added ") + rows.length + " steps (" + fmtN(fte, 1) + " FTE) from " + book.files.join(", ") + "." +
       (noFte ? " " + noFte + " have no FTE yet, so they are left out of the assessment until you add one." : "") + " Steps marked expert review aren't in the library.");
     window.AAApp.goToResults();
+  }
+
+  // ---------- the client's file back, with the Output columns filled ----------
+  async function downloadOutputs() {
+    const app = window.AAApp;
+    if (!outBook || !app) return;
+    const rows = app.outputRows();
+    if (!rows.length) { msg("error", "None of the rows in the list came from the uploaded file. Import it again and click Assess these files."); return; }
+    app.busyShow("Filling the output columns, please wait...");
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      // (file, sheet, row) -> values; FTE and savings go on one source row per list row, so the file's totals don't double
+      const cells = new Map();
+      for (const r of rows) {
+        const seen = new Set();
+        for (const ref of r.src) {
+          const k = ref.file + "|" + ref.sheet, once = !seen.has(k);
+          seen.add(k);
+          const vals = once ? r.values : Object.fromEntries(Object.entries(r.values).filter(([, x]) => !x.add));
+          const key = k + "|" + ref.row;
+          cells.set(key, Object.assign(cells.get(key) || {}, vals));
+        }
+      }
+      const valueAt = (file, s, c, r) => (c.key ? (cells.get(file + "|" + s.name + "|" + (r + 1)) || {})[c.key] : null);
+      for (const file of outBook.files) {
+        const sheets = outBook.sheets.filter((s) => s.file === file && outCols(s).length);
+        if (!sheets.length || !raw[file]) continue;
+        const base = file.replace(/\.[^.]+$/, "") + " - with outputs";
+        let filled = 0;
+        if (raw[file].text !== undefined) {
+          const s = sheets[0], grid = s.grid.map((r) => r.slice());
+          for (const c of outCols(s)) for (let r = s.opts.header + 1; r < grid.length; r++) {
+            const x = valueAt(file, s, c, r);
+            if (x) { while (grid[r].length <= c.index) grid[r].push(""); grid[r][c.index] = csvText(x); filled++; }
+          }
+          const text = grid.map((r) => r.map((v) => { const t = v === null || v === undefined ? "" : String(v); return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; }).join(",")).join("\r\n");
+          await app.offerFile(base + ".csv", new Blob([text], { type: "text/csv" }));
+        } else {
+          const wb = new window.ExcelJS.Workbook();
+          await wb.xlsx.load(raw[file].buf);
+          for (const s of sheets) {
+            const ws = wb.getWorksheet(s.name);
+            if (!ws) continue;
+            for (const c of outCols(s)) for (let r = s.opts.header + 1; r < s.grid.length; r++) {
+              const x = valueAt(file, s, c, r);
+              if (!x) continue;
+              const cell = ws.getCell(r + 1, c.index + 1);
+              cell.value = x.v;
+              if (x.fmt) cell.numFmt = x.fmt;
+              filled++;
+            }
+          }
+          const buf = await wb.xlsx.writeBuffer();
+          await app.offerFile(base + ".xlsx", new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+        }
+        msg("ok", "Filled " + filled + " cells in the output columns of " + file + ". Rows without an FTE say 'Not assessed'; total and heading rows are left as they were.");
+      }
+    } catch (e) {
+      msg("error", "Could not fill the output columns: " + (e && e.message ? e.message : e));
+    } finally { app.busyHide(); }
+  }
+  function csvText(x) {
+    if (x.v instanceof Date) return x.v.toISOString().slice(0, 10);
+    if (x.fmt === "0%") return Math.round(x.v * 100) + "%";
+    return String(x.v);
   }
 
   function boot() {
@@ -5440,6 +5608,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
     $("btnClientAdd").addEventListener("click", () => apply(false));
     $("btnClientAssess").addEventListener("click", () => apply(true));
     $("btnClientCancel").addEventListener("click", () => { $("clientBox").hidden = true; });
+    $("btnClientOut").addEventListener("click", downloadOutputs);
   }
   window.AAClientUI = { openFiles, openFile: (f) => openFiles([f], false), get state() { return { book, merged, active, groupMode }; } };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
