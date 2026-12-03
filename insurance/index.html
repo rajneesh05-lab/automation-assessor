@@ -2855,7 +2855,8 @@ footer p { margin: 4px 0; max-width: 90ch; }
     ["match", "Wording match", ["wording match", "match quality", "match confidence"]],
     ["tech", "Technology", ["technology", "main technology", "tech", "automation type", "lever"]],
     ["techs", "All technologies", ["all technologies", "technologies", "technology mix"]],
-    ["automate", "What to automate", ["solution construct", "what to automate", "use cases", "use case", "automation opportunity", "opportunity"]],
+    ["solution", "Solution construct", ["solution construct", "solution", "solution design", "how it works", "bot design", "what the bot does", "bot solution"]],
+    ["automate", "What to automate", ["what to automate", "use cases", "use case", "automation opportunity", "opportunity"]],
     ["eff", "Efficiency %", ["efficiency", "efficiency %", "efficiency percent", "automation potential", "automation %", "automation potential %", "eff", "eff %", "rpa efficiency", "rpa effeciency", "effeciency"]],
     ["eff_range", "Efficiency range", ["efficiency range"]],
     ["fte_saved", "FTE saved", ["fte saved", "fte savings", "fte saving", "fte benefit", "capacity released", "fte saved likely"]],
@@ -4601,6 +4602,49 @@ footer p { margin: 4px 0; max-width: 90ch; }
     return base + (strong.length ? " Strong: " + strong.join(", ") + "." : "") + (weak.length ? " Weak: " + weak.join(", ") + "." : "") +
       (mine.length ? " Your own scores used for: " + mine.join(", ") + "." : "");
   }
+  // The "solution construct" for a step, written for the client to read: what the bot does, how, and what stays with people.
+  const ROLE = {
+    RPA: "an RPA bot (for example UiPath) does the keying, copying and checking between systems that a person does today",
+    IDP: "Document AI reads the documents and turns them into data; anything it is not sure of goes to a person to confirm",
+    GenAI: "generative AI writes the first draft or summary, and a person reviews it before it is used",
+    Agentic: "an AI agent handles the routine back-and-forth and passes anything unusual to the team",
+    API: "a system link moves the data automatically, so nobody has to re-key it",
+  };
+  function plural(unit) { const u = String(unit || "item").toLowerCase(); return /y$/.test(u) && !/[aeiou]y$/.test(u) ? u.slice(0, -1) + "ies" : /(s|x|ch|sh)$/.test(u) ? u + "es" : u + "s"; }
+  function sentence(t) { t = String(t || "").trim(); if (!t) return ""; t = t.charAt(0).toUpperCase() + t.slice(1); t = t.replace(/^Bot /, "The bot ").replace(/^Agent /, "The AI agent "); return /[.!?]$/.test(t) ? t : t + "."; }
+  function notYet(o, s) {
+    const good = [], bad = [];
+    for (const k of Object.keys(E.WEIGHTS)) { const f = o.factors[k]; if (f >= 4) good.push(SHORT_FACTOR[k]); else if (f <= 2) bad.push(SHORT_FACTOR[k]); }
+    return "It scores " + o.score + " out of 100 for automation, below the " + s.maybe_score + " we look for." +
+      (good.length ? " In its favour: " + good.join(", ") + "." : "") + (bad.length ? " Holding it back: " + bad.join(", ") + "." : "");
+  }
+  function solutionText(o, s) {
+    const name = o.row.process, act = o.activity;
+    const list = (o.row.systems ? String(o.row.systems).split(/\s*[,;\/]\s*/) : (act.systems || []).slice(0, 3)).filter(Boolean);
+    const sys = list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1] : list.join("");
+    const today = "Today about " + fmt1(o.row.fte) + " FTE work on " + name + (o.annual_volume && o.volume_source === "Client" ? ", handling roughly " + fmtInt(o.annual_volume) + " " + plural(act.unit) + " a year" : "") + ".";
+    if (o.in_library === false || act.in_library === false || /^To confirm in discovery/.test((act.levers[0] || {}).use_case || ""))
+      return today + "\nThis step does not match a pattern in our library yet, so we will design the bot with the team in a short discovery session. From what we know so far, the bot is most likely to take over the data gathering and report preparation: pulling figures from " + (sys || "the source systems") + ", putting them into the standard format and sending them for review. We have assumed a cautious " + pct(o.eff[1]) + " of the effort until discovery confirms it.";
+    if (!o.in_plan || !o.use_cases.length)
+      return today + "\nWe do not recommend automating this step now. " + notYet(o, s) + " We would look at it again after the first bots are live, or if the work becomes more standard.";
+    const uses = o.use_cases.slice().sort((a, b) => b.share - a.share);
+    const steps = uses.map((u, i) => (i + 1) + ". " + sentence(u.description) + " (" + (TL[u.tech] || u.tech) + "; about " + pct(u.share) + " of the time saved.)");
+    const techs = Array.from(new Set(uses.map((u) => u.tech))).filter((t) => ROLE[t]).map((t) => sentence(ROLE[t]));
+    const f = o.factors || {};
+    const exc = f.exceptions <= 2 ? "This work has a fair number of exceptions, so the bot will pass more cases to people at the start; we expect that to drop as the rules are tuned."
+      : "Most cases follow the standard path; the few that do not are passed to a person with a note saying why.";
+    const ctl = (act.controls || []).filter((c) => !/to be defined/i.test(c));
+    const plan = uses.filter((u) => u.in_plan), first = plan.length ? Math.min.apply(null, plan.map((u) => u.golive_week)) : 0;
+    return [
+      today,
+      "How the bot will help:\n" + steps.join("\n"),
+      techs.join(" "),
+      "The bot gets its own login" + (sys ? " to " + sys : "") + ", picks up work as it arrives and keeps a log of everything it does. " + exc,
+      "People stay in charge of the judgement calls, approvals and anything unusual. The bot takes the repetitive part, about " + pct(o.eff[1]) + " of the effort (" + fmt2(o.fte_saved.likely) + " FTE).",
+      ctl.length ? "Controls: " + ctl.map((c) => c.replace(/\.$/, "")).join("; ") + "." : "",
+      first ? "First part live by about " + fmtDate(dateOfWeek(s.start, first, 4)) + "." : "",
+    ].filter(Boolean).join("\n");
+  }
   function effWhy(o) {
     if (o.match.confidence === "Claude estimate") return "Claude's estimate for this step (range " + pct(o.eff[0]) + " to " + pct(o.eff[2]) + "); check it with an expert.";
     if (o.eff_source === "Set in input") return "Set in the input (your Eff. % or the SOP Reader).";
@@ -4729,6 +4773,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
         tech: { v: TL[o.primary_tech] || o.primary_tech },
         techs: { v: o.levers.map((lv) => (TL[lv.type] || lv.type) + " " + pct(lv.share)).join(", ") },
         automate: { v: o.use_cases.map((u) => u.description).join("; ") },
+        solution: { v: solutionText(o, s) },
         eff: { v: o.in_plan ? o.eff[1] : 0, fmt: "0%" }, eff_range: { v: pct(o.eff[0]) + " to " + pct(o.eff[2]) },
         fte_saved: { v: Math.round(o.fte_saved.likely * 100) / 100, fmt: "0.00", add: true },
         fte_low: { v: Math.round(o.fte_saved.low * 100) / 100, fmt: "0.00", add: true },
