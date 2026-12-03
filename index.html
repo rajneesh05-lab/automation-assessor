@@ -237,6 +237,7 @@ tr.clickable:hover td { background: var(--surface-2); }
 footer { color: var(--muted); font-size: 12px; padding-block: 0 24px; }
 footer p { margin: 4px 0; max-width: 90ch; }
 @media (max-width: 640px) {
+  .topbar { position: static; } /* sticky bar covered a quarter of a phone screen */
   .brand h1 { font-size: 19px; }
   .kpi .value { font-size: 20px; }
   .two { grid-template-columns: minmax(0, 1fr); }
@@ -2756,7 +2757,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
 
   // ---------- header words ----------
   const FIELDS = {
-    tower: ["tower", "pillar", "function", "service line", "service / process", "service", "process area", "process group", "area", "department", "workstream", "work stream", "value stream", "category", "domain", "level 1", "l1", "practice", "business unit"],
+    tower: ["tower", "portfolio", "pillar", "function", "service line", "service / process", "service", "process area", "process group", "area", "department", "workstream", "work stream", "value stream", "category", "domain", "level 1", "l1", "practice", "business unit"],
     sub: ["sub process", "sub-process", "subprocess", "process", "level 2", "l2"],
     process: ["activity", "activities", "step", "task", "level 3", "l3", "process name", "process step", "roles and responsibilities", "responsibilit", "description", "sub-activity", "process / activity"],
     fte: ["fte", "ftes", "headcount", "head count", "resources", "resource count", "no of people", "number of people", "staff"],
@@ -2856,13 +2857,26 @@ footer p { margin: 4px 0; max-width: 90ch; }
     const numCol = (x) => x.stats.nums > 0 && x.stats.nums >= x.stats.text;
     const g = { tower: null, sub: null, process: null, fte: [], share: null, volume: null, period: null, systems: null, notes: null, filter: null };
     // numbers first, so their words ("process volume") don't claim the text fields
-    const fteCols = cols.filter((x) => x.hit.fte && !x.hit.share && (numCol(x) || x.stats.filled === 0));
-    const total = fteCols.filter((x) => /total/i.test(x.label));
+    let fteCols = cols.filter((x) => x.hit.fte && !x.hit.share && (numCol(x) || x.stats.filled === 0));
+    // "B - Total", "D - Offshore": no FTE word in the header, but the sheet's title says the numbers are FTE
+    const title = grid.slice(0, headerRow).map((r) => (r || []).map(clean).join(" ")).join(" ");
+    if (!fteCols.some((x) => x.stats.nums > 0) && /\b(fte|ftes|headcount|head count|staffing)\b/i.test(title))
+      fteCols = cols.filter((x) => numCol(x) && !x.hit.volume && !x.hit.share && /total|onshore|offshore|nearshore/i.test(x.label));
     const SPLIT = /onshore|offshore|nearshore|on-shore|off-shore|site|location|shift|region|country|team [a-z0-9]/i;
-    const withData = fteCols.filter((x) => x.stats.nums > 0);
-    g.fte = (total.length ? total.slice(0, 1)
-      : withData.length > 1 && withData.every((x) => SPLIT.test(x.label)) ? withData
-      : (withData.length ? withData : fteCols).slice(0, 1)).map((x) => x.index);
+    const pickFte = (list) => {
+      const total = list.filter((x) => /total/i.test(x.label));
+      const withData = list.filter((x) => x.stats.nums > 0);
+      return (total.length ? total.slice(0, 1)
+        : withData.length > 1 && withData.every((x) => SPLIT.test(x.label)) ? withData
+        : (withData.length ? withData : list).slice(0, 1)).map((x) => x.index);
+    };
+    // FTE for several models or scenarios side by side ("B - Total", "D - Total"): use one, and let the user switch
+    const modelOf = (x) => { const m = x.label.match(/^\s*(?:model|scenario|option|case)?\s*([a-z0-9]{1,12})\s*[\u2013\u2014:-]\s*\S/i); return m ? m[1].toUpperCase() : ""; };
+    const names = Array.from(new Set(fteCols.filter((x) => x.stats.nums > 0).map(modelOf)));
+    if (names.length > 1 && names.every((n) => n && !SPLIT.test(n))) {
+      g.models = names.map((name) => ({ name, fte: pickFte(fteCols.filter((x) => modelOf(x) === name)) }));
+      g.fte = g.models[0].fte;
+    } else g.fte = pickFte(fteCols);
     g.fte.forEach((i) => used.add(i));
     g.share = take((x) => x.hit.share && !x.hit.fte && numCol(x));
     g.volume = take((x) => x.hit.volume && (numCol(x) || x.stats.filled === 0) && !x.hit.fte,
@@ -2872,6 +2886,9 @@ footer p { margin: 4px 0; max-width: 90ch; }
     const nameish = (x) => !used.has(x.index) && textCol(x) && (x.hit.tower || x.hit.sub || x.hit.process);
     let levels = cols.filter((x) => nameish(x) && !x.hit.systems && !x.hit.notes && !x.hit.period);
     if (!levels.some((x) => x.hit.process || x.hit.sub)) levels = cols.filter(nameish);
+    // a long "what the process does" column is a description, not the step name
+    const shortish = levels.filter((x) => x.stats.avgLen <= 80);
+    if (shortish.length) levels = shortish;
     let step = levels.filter((x) => x.hit.process).pop() || null;
     if (!step && levels.length) step = levels[levels.length - 1];
     if (!step) step = cols.filter((x) => !used.has(x.index) && textCol(x) && x.stats.avgLen >= 6 && !x.hit.systems && !x.hit.notes)
@@ -2909,7 +2926,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
   function extract(grid, o) {
     const out = [], skipped = [];
     const get = (row, c) => (c === null || c === undefined ? "" : clean(row[c]));
-    let towerPrev = "", subPrev = "", heading = "";
+    let towerPrev = "", subPrev = "", heading = "", inSummary = false;
     const known = [o.tower, o.sub, o.process].filter((c) => c !== null && c !== undefined);
     const numberCols = [].concat(o.fte || [], o.volume === null || o.volume === undefined ? [] : [o.volume], o.share === null || o.share === undefined ? [] : [o.share]);
     for (let r = (o.header || 0) + 1; r < grid.length; r++) {
@@ -2922,15 +2939,22 @@ footer p { margin: 4px 0; max-width: 90ch; }
       if (o.process !== null && cells[o.process] && cells[o.process] === clean((grid[o.header] || [])[o.process])) { skipped.push({ row: rowNo, reason: "Header repeated" }); continue; }
       const nameCells = known.map((c) => cells[c]).filter(Boolean);
       if (!nameCells.length) nameCells.push(filled[0]);
-      if (o.skipTotals !== false && nameCells.some((c) => !isNumberish(c) && TOTAL_RE.test(c))) { skipped.push({ row: rowNo, reason: "Total row" }); continue; }
+      if (o.skipTotals !== false && nameCells.some((c) => !isNumberish(c) && TOTAL_RE.test(c))) {
+        // a lone "Totals" heading: the lines under it ("Core delivery FTE", "Team leaders") repeat or add to the steps
+        if (filled.length === 1) inSummary = true;
+        skipped.push({ row: rowNo, reason: filled.length === 1 ? "Totals heading" : "Total row" }); continue;
+      }
       let tower = get(cells, o.tower), sub = get(cells, o.sub), step = get(cells, o.process);
       const hasNumbers = numberCols.some((c) => isNumberish(raw[c]));
       // a heading row: one piece of text, no numbers. It names the group for the rows under it.
-      if (o.headingsAsTower !== false && !hasNumbers && filled.length === 1 && !filled.some(isNumberish)) {
+      if (!hasNumbers && filled.length === 1 && !filled.some(isNumberish)) {
         const text = filled[0];
+        inSummary = o.skipTotals !== false && /summary/i.test(text);
+        if (inSummary) { skipped.push({ row: rowNo, reason: "Totals heading" }); continue; }
         const inTower = o.tower !== null && o.tower !== undefined && cells[o.tower] === text;
-        if (!inTower) { heading = text; subPrev = ""; skipped.push({ row: rowNo, reason: "Heading used as the tower" }); continue; }
+        if (o.headingsAsTower !== false && !inTower) { heading = text; subPrev = ""; skipped.push({ row: rowNo, reason: "Heading used as the tower" }); continue; }
       }
+      if (inSummary) { skipped.push({ row: rowNo, reason: "Under a Totals heading" }); continue; }
       if (o.fillDown !== false) {
         if (tower) { if (tower !== towerPrev) subPrev = ""; towerPrev = tower; } else tower = towerPrev;
         if (sub) subPrev = sub; else if (o.sub !== null && o.sub !== undefined && step) sub = subPrev;
@@ -2956,6 +2980,13 @@ footer p { margin: 4px 0; max-width: 90ch; }
       out.push({ row: rowNo, tower, sub, step, process, fte, volume, period: volume === null && !get(cells, o.period) ? (o.periodDefault || "") : period, systems, notes: get(cells, o.notes) });
     }
     return { rows: o.groupBySub ? groupRows(out) : out, skipped };
+  }
+  /* Summary sheets ("Team Summary", "One line per team") repeat the detail sheet's FTE: skip them when a sheet has more steps with FTE. */
+  const SUMMARY_RE = /summary|overview|one line|dashboard|pivot|read ?me|totals?\b/i;
+  function summaryRoles(sheets) {
+    const withFte = (s) => s.rows.filter((r) => r.fte !== null).length;
+    const most = Math.max(0, ...sheets.filter((s) => s.role !== "skip").map(withFte));
+    return sheets.map((s) => (s.role !== "skip" && SUMMARY_RE.test(s.name) && withFte(s) < most ? "skip" : s.role));
   }
   function groupRows(rows) {
     const groups = [];
@@ -3222,7 +3253,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
   }
 
   const API = { clean, parseNumber, headerScore, findHeader, guessColumns, periodFromHeader, extract, groupRows, analyseGrid, sheetScore, parseCsv, sheetGrid, colName, normPeriod,
-    joinKey, similarity, mergeSheets, guessRole };
+    joinKey, similarity, mergeSheets, guessRole, summaryRoles };
   if (typeof module === "object" && module.exports) module.exports = API; else root.AAClient = API;
 })(typeof self !== "undefined" ? self : this);
 
@@ -3819,6 +3850,9 @@ footer p { margin: 4px 0; max-width: 90ch; }
     }
     return sel;
   }
+  // "High" read like confidence in the numbers; it only means the wording matched the library.
+  const MATCH_LABEL = { High: "close wording", Medium: "partial wording", Low: "weak wording" };
+  function matchLabel(c) { return MATCH_LABEL[c] || c; }
   function matchedCell(r) {
     const td = h("td", { class: "matched" });
     fillMatched(td, r);
@@ -3829,7 +3863,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
     if (!String(r.process || "").trim()) { td.textContent = ""; return; }
     const m = E.matchProcess(lib, r.tower, r.process, r.library_id);
     const warn = m.confidence === "Not in library" || m.confidence === "Low" || m.confidence === "Claude estimate";
-    add(td, [m.activity.in_library === false ? "Not in library " : m.activity.name + " ", h("span", { class: "chip" + (warn ? " warn" : ""), text: m.confidence === "Not in library" ? "expert review" : m.confidence })]);
+    add(td, [m.activity.in_library === false ? "Not in library " : m.activity.name + " ", h("span", { class: "chip" + (warn ? " warn" : ""), text: m.confidence === "Not in library" ? "expert review" : matchLabel(m.confidence) })]);
     td.title = m.reason;
   }
   function rowEl(r, i) {
@@ -4141,7 +4175,9 @@ footer p { margin: 4px 0; max-width: 90ch; }
     for (const w of a.warnings) issues.push(h("li", { text: w }));
     const attention = h("div", { class: "card" }, h("h3", { text: "Check with the client" }),
       issues.length ? h("ul", { class: "attention" }, issues) : h("p", { class: "small muted", style: "margin:0", text: "No data problems found." }));
-    return [kpis,
+    const honesty = h("p", { class: "small muted", style: "margin:0", text: "How far to trust these numbers: the efficiency figures are starter benchmarks written by Claude (an AI model) from general industry knowledge, not measured client data. Use them for a first view, and check them with an expert and the client's own figures before a priced proposal." });
+    return [kpis, honesty,
+      h("div", { class: "two" }, restsOnCard(a, t), changesCard(a, t)),
       h("div", { class: "two" }, verdictCard, attention),
       h("div", { class: "two" },
         h("div", { class: "card" }, h("h3", { text: "FTE today and FTE saved, by tower" }), towerChart(a),
@@ -4149,6 +4185,56 @@ footer p { margin: 4px 0; max-width: 90ch; }
         h("div", { class: "card" }, h("h3", { text: "Yearly savings as the use cases go live" }),
           cumChart(a, { val: (r, k) => r.savings[k] * 12, payback: false, end: " a year" }), cumLegend(),
           h("p", { class: "small muted", style: "margin:0", text: "Each use case starts saving the month after it goes live, so the yearly savings build up to " + money(sc.run_rate) + " (likely) once the last one is live." })))];
+  }
+
+  // Where each step's efficiency comes from; same order of checks as effWhy.
+  function effKind(o) {
+    if (o.match.confidence === "Claude estimate") return "claude";
+    if (o.eff_source === "Set in input") return "client";
+    return o.in_library ? "library" : "cautious";
+  }
+  function isDefaultSetting(a, k) {
+    const d = SPEC.find((x) => x[0] === k)[2];
+    return Math.abs(Number(a.settings[k]) - d) < 1e-9;
+  }
+  function restsOnCard(a, t) {
+    const ops = a.opportunities, planned = ops.filter((o) => o.in_plan);
+    const by = { client: 0, library: 0, claude: 0, cautious: 0 };
+    for (const o of planned) by[effKind(o)] += o.fte_saved.likely;
+    const share = (k) => t.saved.likely ? by[k] / t.saved.likely : 0;
+    const effParts = [["library", "library benchmarks"], ["client", "your own figures (Eff. % or SOP)"], ["claude", "Claude estimates"], ["cautious", "cautious defaults (not in the library)"]]
+      .filter(([k]) => by[k] > 0).map(([k, label]) => pct(share(k)) + " from " + label);
+    const given = ops.filter((o) => o.volume_source !== "Estimated").length;
+    const ownScores = ops.filter((o) => Object.values(o.factor_source || {}).includes("Set by user")).length;
+    const rows = [
+      ["FTE per step", "The client's list: " + ops.length + " steps, " + fmt1(t.fte) + " FTE."],
+      ["Efficiency (share of the work automation takes over)", effParts.length ? effParts.join("; ") + "." : "Nothing in the plan."],
+      ["Cost per FTE", money(a.settings.fte_cost) + (isDefaultSetting(a, "fte_cost") ? ", the default. Enter the client's own rate." : ", your input.")],
+      ["Volumes", (given === ops.length ? "The client gave all " + given + "." : "The client gave " + given + " of " + ops.length + "; the rest are estimated.") + " Volumes only feed the baseline check, not the savings."],
+      ["Scores and verdicts", "Library ratings" + (ownScores ? "; your own scores on " + ownScores + " step" + (ownScores === 1 ? "" : "s") + "." : ".")],
+    ].map(([k, v]) => h("tr", null, td(h("strong", { text: k })), td(v, "small")));
+    const lead = planned.length ? pct(share("library") + share("claude") + share("cautious")) + " of the savings rests on benchmarks, not the client's own efficiency figures." : "";
+    return h("div", { class: "card" }, h("h3", { text: "What this rests on" }),
+      h("p", { class: "small muted", style: "margin:0" }, "Yearly savings = FTE x efficiency x cost per FTE. " + lead),
+      table(["Input", "Where it comes from"], rows));
+  }
+  function changesCard(a, t) {
+    const s = a.settings, planned = a.opportunities.filter((o) => o.in_plan);
+    const total = t.saved.likely * s.fte_cost;
+    const top = planned.slice().sort((x, y) => y.fte_saved.likely - x.fte_saved.likely).slice(0, 3);
+    const topSaved = top.reduce((x, o) => x + o.fte_saved.likely, 0);
+    const lower = planned.reduce((x, o) => x + o.row.fte * Math.max(0, o.eff[1] - 0.1), 0) * s.fte_cost;
+    const items = [];
+    if (top.length) items.push(h("li", null, "The top " + top.length + " step" + (top.length === 1 ? "" : "s") + " carry " + pct(t.saved.likely ? topSaved / t.saved.likely : 0) + " of the savings: " +
+      top.map((o) => o.row.process + " (" + money(o.fte_saved.likely * s.fte_cost) + ")").join(", ") + ". Check their FTE and efficiency with the client first."));
+    items.push(h("li", null, "If every step's efficiency is 10 points lower: " + money(lower) + " a year" + (total ? " (" + pct((lower - total) / total) + ")." : ".")));
+    items.push(h("li", null, "Conservative case (each step's low efficiency): " + money(t.saved.low * s.fte_cost) + " a year."));
+    items.push(h("li", null, "Each $10,000 on the cost per FTE moves the yearly savings by " + money(t.saved.likely * 10000) + "."));
+    const sc = a.cba.scenarios.likely;
+    if (hasCosts(a)) items.push(h("li", null, sc.cost_3y >= sc.savings_3y ? "Over 3 years the costs are higher than the savings."
+      : "Savings over 3 years could fall " + pct(1 - sc.cost_3y / sc.savings_3y) + " and still cover the 3-year costs."));
+    else items.push(h("li", null, "No costs entered yet, so there is no payback to test. Add them in More settings."));
+    return h("div", { class: "card" }, h("h3", { text: "What would change the answer" }), h("ul", { class: "attention" }, items));
   }
 
   function towerChart(a) {
@@ -4227,7 +4313,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
         onclick: () => { open ? expanded.delete(o.sr) : expanded.add(o.sr); renderTab(); },
         onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open ? expanded.delete(o.sr) : expanded.add(o.sr); renderTab(); } } },
         td(String(o.sr), "n"), td(o.towerName), td(h("strong", { text: o.row.process })),
-        td([o.activity.in_library === false ? "Not in library " : o.activity.name + " ", h("span", { class: "chip" + (conf === "Not in library" || conf === "Low" || conf === "Claude estimate" ? " warn" : ""), text: conf })]),
+        td([o.activity.in_library === false ? "Not in library " : o.activity.name + " ", h("span", { class: "chip" + (conf === "Not in library" || conf === "Low" || conf === "Claude estimate" ? " warn" : ""), text: matchLabel(conf) })]),
         td(fmt1(o.row.fte), "n"), td([String(o.score), h("span", { class: "scorebar" }, h("b", { style: "width:" + o.score + "%" }))], "n"),
         td(verdictPill(o.verdict)), td(techChip(o.primary_tech)), td(pct(o.eff[1]), "n"), td(fmt1(o.fte_saved.likely), "n"), td(money(o.benefit), "n"));
       rows.push(tr);
@@ -4401,7 +4487,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
     if (o.match.confidence === "Claude estimate") return "Claude's estimate for this step (range " + pct(o.eff[0]) + " to " + pct(o.eff[2]) + "); check it with an expert.";
     if (o.eff_source === "Set in input") return "Set in the input (your Eff. % or the SOP Reader).";
     if (o.activity.in_library === false) return "Not in the library, so a cautious default is used (range " + pct(o.eff[0]) + " to " + pct(o.eff[2]) + ").";
-    return "Library benchmark for '" + o.activity.name + "' (range " + pct(o.eff[0]) + " to " + pct(o.eff[2]) + "). Matched: " + o.match.confidence.toLowerCase() + ".";
+    return "Library benchmark for '" + o.activity.name + "' (range " + pct(o.eff[0]) + " to " + pct(o.eff[2]) + "). Wording match: " + matchLabel(o.match.confidence) + ".";
   }
   function tabAssumptions(a) {
     const s = a.settings, ops = a.opportunities;
@@ -5130,9 +5216,13 @@ footer p { margin: 4px 0; max-width: 90ch; }
         (used.map((s) => s.name + " as " + (s.role === "steps" ? "steps" : "FTE and volumes")).join(", ") || "none") + ")");
     });
     const steps = merged ? merged.rows.length : 0;
+    const modelNotes = book.sheets.filter((s) => s.role !== "skip" && (s.guess.models || []).length > 1).map((s) => h("li", null,
+      h("strong", { text: s.name + " has FTE for " + s.guess.models.length + " models (" + s.guess.models.map((m) => m.name).join(", ") + "). " }),
+      "Using model " + s.guess.models[0].name + ". To use another, click Columns for that sheet and pick the model."));
     status(problems.length ? "error" : "ok", [
       h("strong", { text: "Upload successful." }), " " + (problems.length ? problems.join(" ") + " " : "") + "Files read:",
       h("ul", null, perFile),
+      modelNotes.length ? h("ul", null, modelNotes) : "",
       steps + " steps found. Click Assess these files to see the results, or first check each sheet's role and columns below.",
       h("div", { class: "toolbar" }, assessButton())]);
     $("btnClientAssess").disabled = false; $("btnClientAdd").disabled = false;
@@ -5153,6 +5243,8 @@ footer p { margin: 4px 0; max-width: 90ch; }
   }
   function setRoles() {
     for (const s of book.sheets) if (!s.touched) s.role = s.autoRole;
+    const auto = A.summaryRoles(book.sheets.map((s) => ({ name: s.name, role: s.role, rows: s.result.rows })));
+    book.sheets.forEach((s, i) => { if (!s.touched) s.role = auto[i]; });
     const live = book.sheets.filter((s) => s.role !== "skip");
     // one usable sheet on its own is simply the list
     if (live.length === 1 && !live[0].touched) live[0].role = "steps";
@@ -5248,7 +5340,16 @@ footer p { margin: 4px 0; max-width: 90ch; }
       colSelect("notes", "Notes column"), colSelect("filter", "Only rows with a value in", "For scope flags, like an X under Supplier", "(all rows)"),
       colSelect("share", "FTE share column (%)", "A % of a team instead of FTE"), field("Team FTE for the share", shareTotal, "Share x this = FTE"),
       field("Tower for rows without one", towerDef));
-    $("clientFte").replaceChildren(h("span", { class: "small muted", text: "FTE columns (ticked ones are added together, e.g. onshore + offshore):" }), fteBox);
+    const models = s.guess.models || [];
+    let modelPick = null;
+    if (models.length > 1) {
+      const cur = models.find((m) => m.fte.join() === (o.fte || []).join());
+      const sel = h("select", { "aria-label": "FTE model" }, models.map((m) => h("option", { value: m.name, selected: cur === m,
+        text: "Model " + m.name + " (" + m.fte.map((i) => s.guess.columns[i].label).join(" + ") + ")" })).concat(cur ? [] : [h("option", { value: "", selected: true, text: "Your own columns" })]));
+      sel.addEventListener("change", () => { const m = models.find((x) => x.name === sel.value); if (m) { o.fte = m.fte.slice(); rerunSheet(s); renderForm(); } });
+      modelPick = h("div", { class: "field" }, h("label", { text: "This sheet has FTE for " + models.length + " models. Use:" }), sel);
+    }
+    $("clientFte").replaceChildren(modelPick || "", h("span", { class: "small muted", text: "FTE columns (ticked ones are added together, e.g. onshore + offshore):" }), fteBox);
     const grp = h("input", { type: "checkbox", checked: !!o.groupBySub });
     grp.addEventListener("change", () => { o.groupBySub = grp.checked; rerunSheet(s); });
     $("clientOpts").replaceChildren(
@@ -5301,7 +5402,7 @@ footer p { margin: 4px 0; max-width: 90ch; }
       if (lib) {
         const m = E.matchProcess(lib, r.tower, r.process, "");
         const warn = m.confidence === "Not in library" || m.confidence === "Low";
-        match = [m.activity.in_library === false ? "Not in library " : m.activity.name + " ", h("span", { class: "chip" + (warn ? " warn" : ""), text: m.confidence === "Not in library" ? "expert review" : m.confidence })];
+        match = [m.activity.in_library === false ? "Not in library " : m.activity.name + " ", h("span", { class: "chip" + (warn ? " warn" : ""), text: m.confidence === "Not in library" ? "expert review" : ({ High: "close wording", Medium: "partial wording", Low: "weak wording" })[m.confidence] || m.confidence })];
       }
       return h("tr", null, h("td", null, box), h("td", { text: r.tower }), h("td", { text: r.process, title: r.notes || "" }),
         h("td", { class: "n" + (r.fte === null ? " needcell" : ""), text: r.fte === null ? "-" : fmtN(r.fte, 2) }), h("td", { class: "n", text: r.volume === null ? "" : fmtN(r.volume, 0) }),
